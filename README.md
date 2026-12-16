@@ -1,197 +1,65 @@
-# VIO research
+# Outdoor Stereo-Inertial Odometry Benchmark
 
-Сравнение stereo-inertial одометрии **OKVIS 1, ORB-SLAM3 и Voxel-SVIO**
-на outdoor-записях наземных роботов: BotanicGarden `1018_13`,
-ANYmal GrandTour `kaeb_1` и GEODE Offroad1 γ.
-Замыкание петель отключено. Подготовка, запуск и оценка используют
-закреплённый fork VSLAM-LAB и Pixi; APE/RPE вычисляет стандартный evo.
+How consistently do stereo-inertial odometry methods track across outdoor robot datasets? This repository compares **OKVIS 1, ORB-SLAM3, and Voxel-SVIO** on three recorded sequences using stereo images and IMU only. ORB-SLAM3 loop closure is disabled. The repository contains the experiment configs, dataset adapters, and saved results so the comparison can be inspected without downloading the raw recordings.
 
-## Первый запуск
+## Results
 
-Проверенный вариант — **Linux x86_64**, Docker с плагином Compose, Git и GNU Make.
-Docker должен запускаться от вашего пользователя. Проверка перед началом:
+Each cell gives **translation APE RMSE / translation RPE RMSE**, both in metres. APE measures trajectory error after alignment; RPE measures relative pose error over 1 m of reference travel.
 
-```bash
-git --version
-make --version
-docker compose version
-docker info
-```
+| Sequence | OKVIS 1 | ORB-SLAM3 | Voxel-SVIO |
+| --- | ---: | ---: | ---: |
+| BotanicGarden `1018_13` | 1.787 / 0.093 | 1.180 / 0.061 | 1.048 / 0.061 |
+| ANYmal GrandTour `kaeb_1` | 1.470 / 0.027 | 0.980 / 0.074 | 1.035 / 0.024 |
+| GEODE Offroad1 γ | 1.969 / 0.120 | 0.578 / 0.098 | × |
 
-CMake, компилятор, OpenCV, Ceres и остальные системные зависимости устанавливаются
-при сборке образа Ubuntu 22.04. Pixi и Python-окружения устанавливаются внутри
-контейнера. ROS на хосте не требуется.
+ORB-SLAM3 had the lowest translation APE on GrandTour and GEODE in these saved runs. On GrandTour, the lower APE came with higher short-range RPE than either of the other methods. Voxel-SVIO had the lowest APE on BotanicGarden, but repeat attempts did not establish reliable tracking on GEODE (×). The numerical result from its saved attempt remains in the raw results.
 
-### 1. Скачать проект и выбрать место для данных
+These are individual reference runs, not averages over repeats. Different output timestamps also affect comparability: ORB-SLAM3 is evaluated at its saved keyframes. GEODE uses a documented reference-orientation correction; its GNSS/INS reference and extrinsics have not been independently validated.
+
+**Inspect the results:** [full metrics and evaluation files](artifacts/report/README.md) · [raw CSV](artifacts/report/reference_results.csv) · [trajectory and error plots](artifacts/report/figures/)
+
+## Evaluation protocol
+
+- [Main experiment](configs/experiments/report.yaml): three methods × three sequences. A separate [sqrtVINS configuration](configs/experiments/sqrtvins.yaml) is provided; it is not part of the table above.
+- Methods use stereo and IMU inputs, with dataset-specific calibration and shared IMU noise profiles. Reference poses are used for scoring only.
+- [evo](https://github.com/MichaelGrupp/evo) evaluates body poses after rigid SE(3) alignment, without scale correction. ORB-SLAM3 camera poses are converted to body poses using the recorded calibration.
+- Pose association tolerance is 50 ms. RPE uses a 1 m reference distance with 10% relative tolerance and all eligible pairs; pose gaps longer than 1 s split evaluation segments.
+
+See [dataset preparation and coordinate frames](docs/DATASETS.md), [method adapters](docs/METHODS.md), and [validation and limitations](docs/VALIDATION.md).
+
+## Reproduce the comparison
+
+The documented setup is Linux x86-64 with Git, GNU Make, Docker, and Docker Compose. ROS is not required on the host. The Ubuntu 22.04 image and pinned VSLAM-LAB submodule supply the software environment.
 
 ```bash
 git clone --branch main --recurse-submodules https://github.com/dyepine/vio_research.git
 cd vio_research
+
+# Verify the archived results without Docker or datasets (Python 3).
+python3 scripts/build_report_table.py --check
+
 make configure
-```
-
-Откройте созданный `.envrc`. В нём достаточно настроить два пути; например:
-
-```bash
-export VIO_DATA_DIR="/path/to/datasets/vio_research"
-export VIO_RESULTS_DIR="$ROOT_DIR/results/vio"
-```
-
-По умолчанию данные хранятся в `./datasets/` в корне проекта, результаты —
-в `results/vio/` внутри проекта. Если данные уже скачаны, укажите их существующий
-корень: тот каталог, **внутри которого** находится `VSLAM-LAB-Benchmark/`.
-`.envrc` локальный, в Git не попадает и повторным `make configure` не перезаписывается.
-Активировать direnv или вручную выполнять `source .envrc` не нужно.
-
-```bash
-make config                  # проверить итоговые пути и mounts
-make build                   # собрать образ; первый раз нужна сеть
-make artifacts               # проверить сохранённые результаты без скачивания данных
-```
-
-### 2. Подготовить данные и запустить методы
-
-```bash
+# Optionally edit VIO_DATA_DIR and VIO_RESULTS_DIR in .envrc.
+make config
+make build
 make prepare
-make run RGB_MAX=200 JOBS=1   # сначала короткая проверка
-make run JOBS=1               # затем полная матрица
-```
-
-`make prepare` скачивает выбранные записи, извлекает изображения/IMU/GT и проверяет
-подготовленные данные. Выбор записей — `configs/datasets/selected.yaml`.
-Исходные ROS bag BotanicGarden/GEODE читаются на этапе подготовки;
-методы получают уже подготовленные файлы. Имеющиеся файлы используются повторно,
-но подготовка при необходимости создаёт недостающие производные данные.
-
-Основной запуск — `configs/experiments/report.yaml`: три метода на трёх записях.
-При первом запуске также скачиваются и собираются исходники методов.
-Короткий запуск с `RGB_MAX=200` проверяет работоспособность и не заменяет benchmark.
-Каждый запуск создаёт отдельный каталог; его путь выводится в терминал.
-
-Перед скачиванием подготовка оценивает дополнительное место для выбранных записей:
-исходные архивы/bag, распакованные данные и подготовленные изображения. Требуется
-эта оценка плюс 15 GB свободного резерва. Значение 30 GB — верхний лимит
-суммарного объёма файлов в `VIO_DATA_DIR`, а не требование иметь 30 GB свободными.
-Оценка консервативная и выводится перед подготовкой; резерв и лимит задаются
-полями `Preparation.reserve_gb` и `Preparation.max_data_gb` в конфиге эксперимента
-(например, `make prepare CONFIG=configs/experiments/report.yaml`); при выборе
-простого списка датасетов используются значения по умолчанию. Образ, окружения
-и нативные сборки дополнительно занимают место на диске Docker.
-Измеренный объём трёх выбранных записей с сохранёнными исходниками — около
-23,4 GB на exFAT. Лимит 30 GB проверяется для всего `VIO_DATA_DIR`, включая
-другие записи. Консервативная оценка скачивания с нуля может превышать этот
-лимит и останавливать подготовку; это не измеренный фактический размер. `JOBS=1` запускает методы
-последовательно; при `JOBS>1` они делят CPU/RAM, поэтому wall time
-не характеризует изолированное быстродействие.
-
-### 3. Посчитать APE/RPE и получить графики
-
-```bash
+make run RGB_MAX=200 JOBS=1   # smoke test, not a benchmark result
+make run JOBS=1               # full experiment matrix
 make evaluate EVAL_ARGS=--saved-protocol
 ```
 
-Без `RUN_DIR` выбирается последний запуск с журналами выполнения.
-Для конкретного запуска укажите путь, напечатанный runner:
+- Datasets default to `./datasets/`. To reuse prepared data, point `VIO_DATA_DIR` at the directory containing `VSLAM-LAB-Benchmark/`. Make reads `.envrc`; there's no need to source it.
+- Preparation estimates the space needed for downloads and derived data. Defaults are a **15 GB free-space reserve** on top of that estimate and a **30 GB dataset-directory cap**; the Docker image and caches need additional space. Both values can be adjusted under `Preparation` in the experiment YAML. To apply custom limits, pass `CONFIG=configs/experiments/report.yaml` to `make prepare`.
+- Evaluation defaults to the latest run. To select a specific one, pass its printed path as `RUN_DIR=...`. The default output root is `results/vio/`; each run keeps its logs, `comparison.csv`, evo metrics, and plots.
+- A fresh run uses the current adapters, including a Voxel-SVIO memory fix added after the reference runs. It is not expected to reproduce the archived trajectories exactly. See [validation notes](docs/VALIDATION.md) for what has and has not been run from scratch.
+
+### Other commands
 
 ```bash
-make evaluate \
-  RUN_DIR=/results/VSLAM-LAB-Evaluation/comparison_YYYYMMDDTHHMMSS_HASH \
-  EVAL_ARGS=--saved-protocol
-```
-
-`--saved-protocol` использует настройки оценки, сохранённые при запуске.
-Без него evaluator берёт текущие настройки выбранного эксперимента.
-В каталоге запуска сохраняются `comparison.csv`, метрики evo и графики PNG/PDF.
-На хосте этот каталог находится в
-`$VIO_RESULTS_DIR/VSLAM-LAB-Evaluation/comparison_…/`.
-`RUN_DIR` допускает как путь `/results/…` контейнера, так и соответствующий путь хоста.
-
-### Остальные команды
-
-```bash
-make test                    # офлайн-тесты в контейнере
-make shell                   # Bash внутри контейнера
-make run PLAN=1              # материализация recipes; нужны подготовленные данные
-make run CONFIG=configs/experiments/sqrtvins.yaml
+make test
+make run PLAN=1                             # list recipes after preparation
+make run CONFIG=configs/experiments/sqrtvins.yaml JOBS=1
 make help
 ```
 
-Для собственных экспериментов редактируйте YAML внутри `configs/`.
-`CONFIG=...` выбирает конфиг для конкретной команды; значения по умолчанию
-`VIO_EXPERIMENT_CONFIG` и `VIO_DATASET_CONFIG` можно изменить в `.envrc`.
-После изменения исходников или YAML повторите `make build`: исходники входят в образ.
-После изменения только путей в `.envrc` пересборка не нужна.
-
-### Где хранятся файлы
-
-| На хосте | В контейнере | Назначение |
-| --- | --- | --- |
-| `$VIO_DATA_DIR` из `.envrc` | `/data` | Исходные и подготовленные датасеты |
-| `$VIO_RESULTS_DIR` из `.envrc` | `/results` | Траектории, журналы, метрики, графики |
-| Docker volumes проекта | Кэши Pixi и каталоги сборок | Повторное использование окружений и бинарников |
-
-Команды запуска Make читают `.envrc` **на хосте**; в контейнер передаются поддерживаемые
-пути конфигов и настройки потоков. Данные и результаты доступны через bind mounts,
-а внутри используются пути `/data` и `/results`. Удаление завершившегося контейнера
-сохранённые данные, результаты и кэши не удаляет. Окружения и нативные бинарники
-хоста не используются. Результаты создаются с UID/GID владельца checkout.
-
-Прямой `docker compose` не читает shell-файл `.envrc`; для обычной работы используйте
-Make. Dockerfile и entrypoint находятся в `docker/`, mounts — в `compose.yaml`.
-Если submodule не скачан, выполните `git submodule update --init --recursive`.
-Ошибки доступа к Docker проверяйте через `docker info`; итоговые пути — через `make config`.
-
-### Запуск без Docker
-
-Для существующей Ubuntu 22.04 с установленным нативным toolchain сохранён режим:
-
-```bash
-make VIO_NATIVE=1 prepare
-make VIO_NATIVE=1 run JOBS=1
-make VIO_NATIVE=1 evaluate EVAL_ARGS=--saved-protocol
-```
-
-Он читает ту же `.envrc`. Системные пакеты перечислены в `docker/Dockerfile`;
-OKVIS1 требует Ceres 2.0, Ceres 2.2+ не поддерживается. Bootstrap устанавливает
-локальный Pixi 0.81.0 с SHA-256 и окружения из `external/VSLAM-LAB/pixi.lock`.
-
-## Результаты отчёта
-
-Сохранённые числа, LaTeX-таблица, графики, стандартные ZIP evo и источники —
-в [artifacts/report](artifacts/report/README.md). Они доступны без скачивания датасетов.
-Это опорные исторические прогоны, а не обещание побайтового совпадения нового запуска.
-Новый общий конфиг использует текущие исправления адаптеров, включая memory fix
-Voxel-SVIO; исторические артефакты сохраняют исходные хеши и предупреждения.
-
-Протокол: **SE3 без подгонки масштаба**, association evo с допуском 0.05 s,
-RPE на 1 м пути GT с относительным допуском 0.1, `all_pairs=True`.
-Разрывы поз более 1 s разделяют RPE-сегменты. Оценивается body-поза;
-камерный экспорт ORB-SLAM3 преобразуется через калибровку.
-APE/RPE позиции указаны в метрах, ориентации — в градусах; сводная таблица содержит RMSE.
-Методы сохраняют разные timestamps, ORB-SLAM3 — ключевые кадры.
-
-GEODE требует отдельной оговорки: используется принятая поправка ориентации GT,
-а качество GNSS/INS и внешней калибровки независимо не подтверждено.
-`×` для Voxel-SVIO означает, что устойчивое прохождение не подтверждено по истории
-попыток; исходные численные метрики опорной попытки сохранены.
-Подробнее — [GEODE](docs/DATASETS.md#geode) и [источники таблицы](artifacts/report/README.md).
-
-Авторский текст отчёта и итоговый PDF остаются отдельной работой автора.
-
-Результаты проверок и оставшиеся ограничения — [VALIDATION.md](docs/VALIDATION.md).
-
-## Устройство репозитория
-
-- `configs/experiments/report.yaml` — основная матрица 3 × 3 с общими профилями IMU.
-- `configs/experiments/sqrtvins.yaml` — дополнительный метод из отчёта на тех же записях.
-- `scripts/` — подготовка, материализация экспериментов и вызовы штатного evaluator.
-- `external/VSLAM-LAB` — submodule с адаптерами датасетов, методов и модулем `Evaluate`.
-- `tests/` — проверки подготовки, калибровки, запуска и стандартных метрик evo.
-- [Датасеты и системы координат](docs/DATASETS.md).
-- [Методы и адаптеры](docs/METHODS.md), включая дополнительный sqrtVINS.
-
-Точную ревизию fork задаёт gitlink `external/VSLAM-LAB`, а не имя ветки в `.gitmodules`.
-Bootstrap сохраняет checkout и останавливается при несовпадении ревизии.
-При публикации изменений сначала должны быть доступны коммиты fork, затем
-основного репозитория. Исторические конфиги и документы доступны в Git; ссылки на ревизии —
-в [VALIDATION.md](docs/VALIDATION.md#исторические-материалы).
+For an existing Ubuntu 22.04 native toolchain, add `VIO_NATIVE=1` to `make prepare`, `make run`, and `make evaluate`. See [the Dockerfile](docker/Dockerfile) for system dependencies and [OKVIS 1 build notes](docs/METHODS.md#okvis1) for the Ceres version constraint.
